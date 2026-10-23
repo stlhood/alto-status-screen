@@ -1,0 +1,6 @@
+{
+  "machines": [
+    {"name": "spark1", "url": "http://spark1:9877/metrics"},
+    {"name": "spark2", "url": "http://spark2:9877/metrics"}
+  ]
+}

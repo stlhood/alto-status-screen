@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spark Status</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --surface-1: #1a1a19;
+    --track: #2c2c2a;
+    --divider: #383835;
+    --text-primary: #f0efec;
+    --text-secondary: #c3c2b7;
+    --text-muted: #8a897f;
+    --good: #0ca30c;
+    --warning: #fab219;
+    --critical: #d03b3b;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: var(--surface-1); color: var(--text-primary);
+    font-family: "Inter", "Cantarell", "Ubuntu", system-ui, sans-serif;
+    font-variant-numeric: tabular-nums;
+    user-select: none; -webkit-user-select: none;
+    touch-action: manipulation; cursor: none;
+  }
+  #app { display: flex; width: 100vw; height: 100vh; }
+  .machine {
+    flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px;
+    padding: 14px 16px 14px 24px;
+  }
+  .machine + .machine { border-left: 2px solid var(--divider); }
+
+  .identity { width: 128px; flex: none; display: flex; flex-direction: column; gap: 6px; }
+  .spark-img { width: 104px; height: auto; margin-bottom: 6px; transition: opacity .3s; }
+  .name { font-size: 24px; font-weight: 600; letter-spacing: .02em; }
+  .status { display: flex; align-items: center; gap: 7px; font-size: 15px; color: var(--text-secondary); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--good); }
+  .mode { margin-top: 10px; font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--text-muted); }
+  .offline .dot { background: var(--critical); }
+  .offline .spark-img { opacity: .35; }
+
+  .gauges { flex: 1; min-width: 0; height: 100%; display: flex; justify-content: space-around; transition: opacity .3s; }
+  .offline .gauges { opacity: .3; }
+  .gauge { height: 100%; width: auto; overflow: visible; }
+
+  .g-track { fill: none; stroke: var(--track); stroke-width: 14; stroke-linecap: round; }
+  .g-fill {
+    fill: none; stroke-width: 14; stroke-linecap: round;
+    transition: stroke-dasharray .8s cubic-bezier(.3,.7,.3,1), stroke .3s;
+  }
+  .g-tick { stroke: #55544f; stroke-width: 2; stroke-linecap: round; }
+  .g-tick-label { fill: var(--text-muted); font-size: 12px; text-anchor: middle; dominant-baseline: central; }
+  .g-needle { transition: transform .8s cubic-bezier(.3,.7,.3,1); }
+  .g-value { fill: var(--text-primary); font-size: 46px; font-weight: 600; text-anchor: middle; letter-spacing: -.02em; }
+  .g-unit { fill: var(--text-secondary); font-size: 20px; font-weight: 500; }
+  .g-label { fill: var(--text-secondary); font-size: 14px; letter-spacing: .1em; text-anchor: middle; }
+  .g-sub { fill: var(--text-muted); letter-spacing: 0; }
+  .g-flag { font-weight: 700; letter-spacing: .08em; }
+</style>
+</head>
+<body>
+<main id="app"></main>
+
+<!-- Illustration of a DGX Spark: gold chassis with a perforated metal-foam front. -->
+<template id="spark-svg">
+  <svg class="spark-img" viewBox="0 0 120 72" aria-hidden="true">
+    <defs>
+      <linearGradient id="sp-top" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#ead7a6"/><stop offset="1" stop-color="#c7a660"/>
+      </linearGradient>
+      <linearGradient id="sp-front" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#c39a52"/><stop offset="1" stop-color="#8f6c33"/>
+      </linearGradient>
+      <linearGradient id="sp-side" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#9b7a40"/><stop offset="1" stop-color="#6e5226"/>
+      </linearGradient>
+      <pattern id="sp-foam" width="6" height="6" patternUnits="userSpaceOnUse">
+        <circle cx="1.5" cy="1.5" r="1.25" fill="#4a3717" opacity=".75"/>
+        <circle cx="4.5" cy="4.5" r="1.1" fill="#4a3717" opacity=".6"/>
+      </pattern>
+    </defs>
+    <!-- top -->
+    <path d="M6 28 L34 8 H114 L86 28 Z" fill="url(#sp-top)"/>
+    <!-- side -->
+    <path d="M86 28 L114 8 V44 L86 64 Z" fill="url(#sp-side)"/>
+    <!-- front -->
+    <rect x="6" y="28" width="80" height="36" rx="2" fill="url(#sp-front)"/>
+    <rect x="9" y="31" width="74" height="30" rx="1.5" fill="url(#sp-foam)"/>
+    <path d="M6 28 L34 8 H114" fill="none" stroke="#f6e8c3" stroke-width="1" opacity=".7"/>
+  </svg>
+</template>
+
+<template id="machine-tpl">
+  <section class="machine offline">
+    <div class="identity">
+      <div class="img-slot"></div>
+      <span class="name"></span>
+      <span class="status"><span class="dot"></span><span class="status-text">connecting…</span></span>
+      <span class="mode"></span>
+    </div>
+    <div class="gauges"></div>
+  </section>
+</template>
+
+<script>
+const POLL_MS = 1000;
+const STALE_S = 10;
+const TEMP_MIN = 20, TEMP_MAX = 100;
+const TEMP_WARN = 80, TEMP_CRIT = 90;
+
+let mode = new URLSearchParams(location.search).get("mode") === "temp" ? "temp" : "util";
+let last = null;
+const panels = new Map();
+
+const gb = b => (b / 1e9).toFixed(1);
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+function views(d) {
+  if (mode === "util") {
+    return [
+      { label: "GPU", value: d?.gpu?.util_pct, unit: "%", min: 0, max: 100,
+        sub: d?.gpu?.power_w != null ? `${d.gpu.power_w.toFixed(0)} W` : "" },
+      { label: "MEMORY", value: d?.memory?.used_pct, unit: "%", min: 0, max: 100,
+        sub: d?.memory ? `${gb(d.memory.used_bytes)} / ${gb(d.memory.total_bytes)} GB` : "" },
+    ];
+  }
+  return [
+    { label: "CPU", value: d?.cpu?.temp_c, unit: "°C", min: TEMP_MIN, max: TEMP_MAX, temp: true },
+    { label: "GPU", value: d?.gpu?.temp_c, unit: "°C", min: TEMP_MIN, max: TEMP_MAX, temp: true },
+  ];
+}
+
+// ---- Dial gauge -----------------------------------------------------------
+// 240° sweep, open at the bottom. Angles are degrees clockwise from 12 o'clock.
+const SVG_NS = "http://www.w3.org/2000/svg";
+const G = { w: 240, h: 232, cx: 120, cy: 112, r: 100, sweep: 240 };
+let gaugeId = 0;
+
+function polar(r, deg) {
+  const a = deg * Math.PI / 180;
+  return [G.cx + r * Math.sin(a), G.cy - r * Math.cos(a)];
+}
+
+function svgEl(tag, attrs, parent) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  if (parent) parent.appendChild(el);
+  return el;
+}
+
+function createGauge() {
+  const id = `g${gaugeId++}`;
+  const svg = svgEl("svg", { class: "gauge", viewBox: `0 0 ${G.w} ${G.h}` });
+  const defs = svgEl("defs", {}, svg);
+  const grad = svgEl("linearGradient", { id: `${id}-grad`, gradientUnits: "userSpaceOnUse",
+    x1: G.cx - G.r, y1: 0, x2: G.cx + G.r, y2: 0 }, defs);
+  svgEl("stop", { offset: 0, "stop-color": "#1f5fae" }, grad);
+  svgEl("stop", { offset: .55, "stop-color": "#3987e5" }, grad);
+  svgEl("stop", { offset: 1, "stop-color": "#8fc2ff" }, grad);
+  const ng = svgEl("linearGradient", { id: `${id}-needle`, x1: 0, y1: 1, x2: 0, y2: 0 }, defs);
+  svgEl("stop", { offset: 0, "stop-color": "#f0efec", "stop-opacity": .15 }, ng);
+  svgEl("stop", { offset: 1, "stop-color": "#f0efec" }, ng);
+
+  const half = G.sweep / 2;
+  const [x0, y0] = polar(G.r, -half), [x1, y1] = polar(G.r, half);
+  const arc = `M ${x0} ${y0} A ${G.r} ${G.r} 0 1 1 ${x1} ${y1}`;
+  svgEl("path", { class: "g-track", d: arc }, svg);
+  const fill = svgEl("path", { class: "g-fill", d: arc, pathLength: 100,
+    "stroke-dasharray": "0 100", stroke: `url(#${id}-grad)` }, svg);
+
+  const ticks = svgEl("g", {}, svg);
+  const needle = svgEl("g", { class: "g-needle" }, svg);
+  needle.style.transformOrigin = `${G.cx}px ${G.cy}px`;
+  needle.style.transform = `rotate(${-half}deg)`;
+  svgEl("polygon", { fill: `url(#${id}-needle)`,
+    points: `${G.cx - 4},${G.cy} ${G.cx},${G.cy - G.r + 20} ${G.cx + 4},${G.cy}` }, needle);
+  svgEl("circle", { cx: G.cx, cy: G.cy, r: 7, fill: "#f0efec" }, svg);
+  svgEl("circle", { cx: G.cx, cy: G.cy, r: 3, fill: "#1a1a19" }, svg);
+
+  const value = svgEl("text", { class: "g-value", x: G.cx, y: G.cy + 70 }, svg);
+  const num = svgEl("tspan", {}, value);
+  const unit = svgEl("tspan", { class: "g-unit", dx: 3 }, value);
+  const label = svgEl("text", { class: "g-label", x: G.cx, y: G.h - 8 }, svg);
+  const name = svgEl("tspan", {}, label);
+  const sub = svgEl("tspan", { class: "g-sub", dx: 8 }, label);
+  const flag = svgEl("tspan", { class: "g-flag", dx: 8 }, label);
+
+  return { svg, fill, ticks, needle, num, unit, name, sub, flag, scale: null, gradUrl: `url(#${id}-grad)` };
+}
+
+function drawTicks(g, min, max) {
+  const key = `${min}-${max}`;
+  if (g.scale === key) return;
+  g.scale = key;
+  g.ticks.replaceChildren();
+  const half = G.sweep / 2;
+  for (let v = min; v <= max; v += 10) {
+    const deg = -half + (v - min) / (max - min) * G.sweep;
+    const [ax, ay] = polar(G.r - 13, deg), [bx, by] = polar(G.r - 18, deg);
+    svgEl("line", { class: "g-tick", x1: ax, y1: ay, x2: bx, y2: by }, g.ticks);
+    const [lx, ly] = polar(G.r - 32, deg);
+    svgEl("text", { class: "g-tick-label", x: lx, y: ly }, g.ticks).textContent = v;
+  }
+}
+
+function updateGauge(g, v) {
+  drawTicks(g, v.min, v.max);
+  const frac = v.value == null ? 0 : clamp((v.value - v.min) / (v.max - v.min), 0, 1);
+  g.fill.setAttribute("stroke-dasharray", `${frac * 100} 100`);
+  g.fill.style.opacity = frac > 0 ? 1 : 0;
+  g.needle.style.transform = `rotate(${-G.sweep / 2 + frac * G.sweep}deg)`;
+  g.num.textContent = v.value == null ? "–" : Math.round(v.value);
+  g.unit.textContent = v.unit;
+  g.name.textContent = v.label;
+  g.sub.textContent = v.sub ?? "";
+
+  let level = null;
+  if (v.temp && v.value != null) {
+    if (v.value >= TEMP_CRIT) level = ["var(--critical)", "■ HOT"];
+    else if (v.value >= TEMP_WARN) level = ["var(--warning)", "■ HOT"];
+  }
+  g.fill.style.stroke = level ? level[0] : g.gradUrl;
+  g.flag.textContent = level ? level[1] : "";
+  g.flag.style.fill = level ? level[0] : "";
+}
+
+// ---- Panels -----------------------------------------------------------------
+function panelFor(name) {
+  if (!panels.has(name)) {
+    const el = document.getElementById("machine-tpl").content.firstElementChild.cloneNode(true);
+    el.querySelector(".img-slot").replaceWith(
+      document.getElementById("spark-svg").content.firstElementChild.cloneNode(true));
+    el.querySelector(".name").textContent = name;
+    el.gauges = [createGauge(), createGauge()];
+    el.gauges.forEach(g => el.querySelector(".gauges").appendChild(g.svg));
+    document.getElementById("app").appendChild(el);
+    panels.set(name, el);
+  }
+  return panels.get(name);
+}
+
+function render() {
+  if (!last) return;
+  const now = Date.now() / 1000;
+  for (const m of last.machines) {
+    const el = panelFor(m.name);
+    const fresh = m.online && m.data && now - m.data.time < STALE_S;
+    el.classList.toggle("offline", !fresh);
+    el.querySelector(".status-text").textContent = fresh ? "online" : "offline";
+    el.querySelector(".mode").textContent = mode === "util" ? "Utilization" : "Temperature";
+    views(fresh ? m.data : null).forEach((v, i) => updateGauge(el.gauges[i], v));
+  }
+}
+
+// ?demo serves drifting fake data so the layout can be tuned without agents.
+// ?demo=offline shows spark2 as offline.
+const DEMO = new URLSearchParams(location.search).get("demo");
+const MEM_TOTAL = 128e9;
+const demoState = {
+  spark1: { gpu: 90, mem: 75, cpuT: 70, gpuT: 90 },
+  spark2: { gpu: 85, mem: 70, cpuT: 68, gpuT: 87 },
+};
+
+function drift(v, step, lo, hi) {
+  return Math.max(lo, Math.min(hi, v + (Math.random() - 0.5) * 2 * step));
+}
+
+function demoStatus() {
+  const machines = Object.entries(demoState).map(([name, s]) => {
+    if (DEMO === "offline" && name === "spark2") {
+      return { name, online: false, error: "demo" };
+    }
+    s.gpu = drift(s.gpu, 4, 80, 96);
+    s.mem = drift(s.mem, 3, 65, 85);
+    // temperatures chase load so the HOT/CRITICAL states show up naturally
+    s.gpuT += (40 + s.gpu * 0.55 - s.gpuT) * 0.3 + (Math.random() - 0.5) * 2;
+    s.cpuT += (40 + s.gpu * 0.35 - s.cpuT) * 0.3 + (Math.random() - 0.5) * 2;
+    return {
+      name, online: true,
+      data: {
+        time: Date.now() / 1000,
+        gpu: { util_pct: s.gpu, temp_c: s.gpuT, power_w: 20 + s.gpu * 1.2 },
+        memory: { used_pct: s.mem, used_bytes: MEM_TOTAL * s.mem / 100, total_bytes: MEM_TOTAL },
+        cpu: { temp_c: s.cpuT },
+      },
+    };
+  });
+  return { machines };
+}
+
+async function poll() {
+  if (DEMO !== null) {
+    last = demoStatus();
+    render();
+    return;
+  }
+  try {
+    const r = await fetch("/api/status", { cache: "no-store" });
+    last = await r.json();
+  } catch {
+    // server unreachable: mark everything offline
+    if (last) last.machines.forEach(m => m.online = false);
+  }
+  render();
+}
+
+document.addEventListener("pointerup", () => {
+  mode = mode === "util" ? "temp" : "util";
+  render();
+});
+document.addEventListener("contextmenu", e => e.preventDefault());
+
+poll();
+setInterval(poll, POLL_MS);
+</script>
+</body>
+</html>

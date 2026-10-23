@@ -1,0 +1,11 @@
+[Unit]
+Description=Spark status-screen metrics agent
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/spark-agent/spark_agent.py --port 9877
+Restart=always
+DynamicUser=yes
+
+[Install]
+WantedBy=multi-user.target
