@@ -1,25 +1,9 @@
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Voice Screen</title>
-<style>
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body {
-    width: 100%; height: 100%; overflow: hidden; background: #000;
-    user-select: none; -webkit-user-select: none; cursor: none;
-  }
-  canvas { position: absolute; inset: 0; width: 100vw; height: 100vh; display: block; }
-</style>
-</head>
-<body>
-<!-- The color field is drawn at 1/8 scale; the browser's smooth upscaling does the blending. -->
-<canvas id="field"></canvas>
-<canvas id="wave"></canvas>
-<script>
+// Voice view: a flowing spectrum of colors, with an EQ-style analyzer of the
+// Television voice agent over it while it speaks. kiosk.py feeds the audio
+// through window.voice; index.html shows the view with voiceView.start/stop.
+(() => {
 const params = new URLSearchParams(location.search);
-const RATE = Number(params.get("rate")) || 12000;
+const RATE = 12000;                     // must match kiosk.py's capture rate
 
 const FIELD_SCALE = 8;
 const FFT_N = 1024;                     // analysis window (~85 ms at 12 kHz)
@@ -55,7 +39,7 @@ for (let h = 0; h < 360; h++) {
   HUE_LUT.set([f(0) * 255, f(8) * 255, f(4) * 255], h * 3);
 }
 
-// ---- audio state, fed by voice-kiosk.py ----
+// ---- audio state, fed by kiosk.py ----
 const ring = new Float32Array(RATE * 4);
 let writePos = 0, readPos = 0;
 let level = 0, lastLoud = -1e9, connected = false;
@@ -87,10 +71,22 @@ function pushSamples(samples) {
 }
 
 // ---- drawing ----
-let mix = 0, hueBase = 0, last = performance.now();
+// Only animates while the view is showing, so the other views cost nothing.
+let running = false, mix = 0, hueBase = 0, last = 0;
+
+window.voiceView = {
+  start() {
+    if (running) return;
+    running = true;
+    last = performance.now();
+    requestAnimationFrame(frame);
+  },
+  stop() { running = false; },
+};
 
 function frame(now) {
-  const dt = Math.min(0.1, (now - last) / 1000);
+  if (!running) return;
+  const dt = Math.min(0.1, Math.max(0, now - last) / 1000);
   last = now;
   const t = now / 1000;
 
@@ -229,6 +225,7 @@ if (demo) {
   let phase = 0, n = 0;
   const chunk = RATE / 50;
   setInterval(() => {
+    if (!running) return;
     const out = new Float32Array(chunk);
     for (let i = 0; i < chunk; i++, n++) {
       const ts = n / RATE, cycle = ts % 6;  // 2.8 s of "speech", then quiet
@@ -245,8 +242,4 @@ if (demo) {
     pushSamples(out);
   }, 20);
 }
-
-requestAnimationFrame(frame);
-</script>
-</body>
-</html>
+})();

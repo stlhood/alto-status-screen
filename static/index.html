@@ -59,10 +59,18 @@
   .g-label { fill: var(--text-secondary); font-size: 14px; letter-spacing: .1em; text-anchor: middle; }
   .g-sub { fill: var(--text-muted); letter-spacing: 0; }
   .g-flag { font-weight: 700; letter-spacing: .08em; }
+
+  #voice { display: none; position: fixed; inset: 0; background: #000; }
+  #voice canvas { position: absolute; inset: 0; width: 100vw; height: 100vh; display: block; }
+  .voice-mode #app { display: none; }
+  .voice-mode #voice { display: block; }
 </style>
 </head>
 <body>
 <main id="app"></main>
+<!-- Voice view (static/voice.js). The color field is drawn at 1/8 scale; the
+     browser's smooth upscaling does the blending. -->
+<div id="voice"><canvas id="field"></canvas><canvas id="wave"></canvas></div>
 
 <!-- Illustration of a DGX Spark: gold chassis with a perforated metal-foam front. -->
 <template id="spark-svg">
@@ -105,13 +113,15 @@
   </section>
 </template>
 
+<script src="voice.js"></script>
 <script>
 const POLL_MS = 1000;
 const STALE_S = 10;
 const TEMP_MIN = 20, TEMP_MAX = 100;
 const TEMP_WARN = 80, TEMP_CRIT = 90;
 
-let mode = new URLSearchParams(location.search).get("mode") === "temp" ? "temp" : "util";
+const MODES = ["util", "temp", "voice"];  // tapping the screen cycles through these
+let mode = MODES.find(m => m === new URLSearchParams(location.search).get("mode")) ?? "util";
 let last = null;
 const panels = new Map();
 
@@ -243,7 +253,7 @@ function panelFor(name) {
 }
 
 function render() {
-  if (!last) return;
+  if (!last || mode === "voice") return;
   const now = Date.now() / 1000;
   for (const m of last.machines) {
     const el = panelFor(m.name);
@@ -307,12 +317,24 @@ async function poll() {
   render();
 }
 
-document.addEventListener("pointerup", () => {
-  mode = mode === "util" ? "temp" : "util";
+function setMode(m) {
+  mode = m;
+  document.body.classList.toggle("voice-mode", mode === "voice");
+  if (mode === "voice") voiceView.start(); else voiceView.stop();
   render();
+}
+
+// The touchscreen delivers two pointerups per tap; count only the first.
+const TAP_GAP_MS = 400;
+let lastTap = -Infinity;
+document.addEventListener("pointerup", e => {
+  if (e.timeStamp - lastTap < TAP_GAP_MS) return;
+  lastTap = e.timeStamp;
+  setMode(MODES[(MODES.indexOf(mode) + 1) % MODES.length]);
 });
 document.addEventListener("contextmenu", e => e.preventDefault());
 
+setMode(mode);
 poll();
 setInterval(poll, POLL_MS);
 </script>
