@@ -1,4 +1,4 @@
-# Spark status screen
+# Alto status screen
 
 Full-screen dashboard for a 1424×280 touchscreen showing GPU and memory utilization
 for two DGX Sparks. Tap anywhere to cycle through utilization, CPU/GPU temperature, and a
