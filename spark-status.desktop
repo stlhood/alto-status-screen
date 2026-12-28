@@ -2,7 +2,7 @@
 Type=Application
 Name=Spark Status
 Comment=Full-screen DGX Spark dashboard on the 1424x280 touchscreen
-Exec=/home/stlhood/deskpi-status-screen/kiosk.py
+Exec=sh -c "exec \\$HOME/deskpi-status-screen/kiosk.py"
 Terminal=false
 X-GNOME-Autostart-enabled=true
 X-GNOME-Autostart-Delay=5
